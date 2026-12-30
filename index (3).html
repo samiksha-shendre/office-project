@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Excel to Tally XML</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#f4f5f7;color:#1c2430;margin:0;padding:24px}
+  main{max-width:560px;margin:40px auto;background:#fff;border:1px solid #dde1e7;border-radius:12px;padding:28px}
+  h1{margin:0 0 6px;font-size:1.4rem}
+  p{color:#5b6573;line-height:1.5}
+  input[type=file]{display:block;width:100%;box-sizing:border-box;border:2px dashed #b9c0cb;border-radius:8px;padding:20px;margin:18px 0}
+  button,a.dl{display:inline-block;border:0;border-radius:8px;padding:11px 20px;font-size:1rem;cursor:pointer;background:#1f5fbf;color:#fff;text-decoration:none}
+  button:disabled{background:#a9b4c4;cursor:default}
+  a.dl{background:#1c7c4a;margin-left:8px}
+  #status{margin-top:16px;white-space:pre-wrap}
+  .error{color:#b3261e}
+  .warn{background:#fff4d6;border:1px solid #e8c766;border-radius:8px;padding:12px;margin-top:12px}
+  pre{max-height:220px;overflow:auto;background:#f4f5f7;padding:10px;font-size:.8rem}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Excel to Tally XML</h1>
+  <p>Choose your purchase entries workbook (.xlsx or .xlsm, with a sheet named <b>purchase</b>). The file is processed on this computer and is not uploaded anywhere.</p>
+  <input type="file" id="file" accept=".xlsx,.xlsm">
+  <button id="go" disabled>Convert</button>
+  <a class="dl" id="download" download="Vch.xml" hidden>Download XML</a>
+  <div id="status" role="status">Loading converter, please wait…</div>
+  <div class="warn" id="warn" hidden></div>
+  <details id="details" hidden><summary>Calculation log</summary><pre id="log"></pre></details>
+</main>
+
+<!-- Your conversion code. Edit it here. -->
+<script type="text/python" id="converter">
+import openpyxl
+from datetime import datetime
+
+wb = openpyxl.load_workbook("purchase entries.xlsx", data_only=True)
+purchase_entries_sheet = wb['purchase']
+
+purchase_28_ledger = purchase_entries_sheet.cell(row=1, column=19).value
+purchase_18_ledger = purchase_entries_sheet.cell(row=2, column=19).value
+purchase_12_ledger = purchase_entries_sheet.cell(row=3, column=19).value
+purchase_5_ledger = purchase_entries_sheet.cell(row=4, column=19).value
+cgst_ledger = purchase_entries_sheet.cell(row=5, column=19).value
+sgst_ledger = purchase_entries_sheet.cell(row=6, column=19).value
+igst_ledger = purchase_entries_sheet.cell(row=7, column=19).value
+rounding_off_ledger = purchase_entries_sheet.cell(row=8, column=19).value
+
+def format_date(value):
+    if not value:
+        return ""
+    if isinstance(value, str):
+        return datetime.strptime(value, "%d/%m/%Y" or "%d-%m-%Y").strftime("%Y%m%d")
+    if isinstance(value, datetime):
+        return value.strftime("%Y%m%d")
+    # return value.strftime("%Y%m%d")
+
+def get_purchase_ledger(rate):
+    match rate:
+        case 0.09:
+            return purchase_18_ledger
+        case 0.06:
+            return purchase_12_ledger
+        case 0.025:
+            return purchase_5_ledger
+        case 0.14:
+            return purchase_28_ledger
+
+# TO BE SEEN HOW IT APPEARS IN TALLY
+def get_narration(invoice_date, entry_date, raw_invoice_date):
+    if invoice_date != entry_date:
+        return f"BEING MATERIAL PURCHASED FROM PARTY&#10;BILL DATE: {raw_invoice_date}"
+    else:
+        return f"BEING MATERIAL PURCHASED FROM PARTY"
+
+xml_data = """<ENVELOPE>
+<HEADER>
+<VERSION>1</VERSION>
+<TALLYREQUEST>Import</TALLYREQUEST>
+<TYPE>Data</TYPE>
+<ID>Vouchers</ID>
+</HEADER>
+<BODY>
+<DATA>
+"""
+
+for row in range(2, purchase_entries_sheet.max_row + 1):
+    # Skip completely empty rows
+    if not any(purchase_entries_sheet.cell(row=row, column=col).value for col in range(1, 16)):
+        continue
+
+    invoice_date = format_date(purchase_entries_sheet.cell(row=row, column=3).value)
+    raw_invoice_date = purchase_entries_sheet.cell(row=row, column=3).value
+    entry_date = format_date(purchase_entries_sheet.cell(row=row, column=16).value)
+    invoice_no = purchase_entries_sheet.cell(row=row, column=2).value or ""
+    party_name = purchase_entries_sheet.cell(row=row, column=15).value or ""
+    purchase_rate = purchase_entries_sheet.cell(row=row, column=7).value or purchase_entries_sheet.cell(row=row, column=11).value or ""
+    purchase_ledger = get_purchase_ledger(purchase_rate)
+    taxable_value = round(purchase_entries_sheet.cell(row=row, column=6).value or 0, 2)
+    CGST_amount = round(purchase_entries_sheet.cell(row=row, column=8).value or 0, 2)
+    SGST_amount = round(purchase_entries_sheet.cell(row=row, column=10).value or 0, 2)
+    IGST_amount = round(purchase_entries_sheet.cell(row=row, column=12).value or 0, 2)
+    invoice_value = round(purchase_entries_sheet.cell(row=row, column=14).value or 0, 2)
+    rounding_off_amount = round(invoice_value - (taxable_value + CGST_amount + SGST_amount + IGST_amount), 2)
+    narration = get_narration(invoice_date, entry_date, raw_invoice_date)
+
+    print("taxable value:", taxable_value)
+    print("CGST:",CGST_amount)
+    print("SGST:", SGST_amount)
+    print("IGST:", IGST_amount)
+    print("invoice:", invoice_value)
+    print("round:", rounding_off_amount)
+
+    xml_data += f"""
+<TALLYMESSAGE>
+<VOUCHER VCHTYPE="Purchase" ACTION="Create" OBJVIEW="Accounting Voucher View">
+<VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>
+<PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+<DATE>{entry_date}</DATE>
+<REFERENCEDATE>{invoice_date}</REFERENCEDATE>
+<REFERENCE>{invoice_no}</REFERENCE>
+<NARRATION>{narration}</NARRATION>
+
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{party_name}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+<AMOUNT>{invoice_value}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{purchase_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+<AMOUNT>-{taxable_value}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+
+    # Tax logic
+    if IGST_amount != 0:
+        xml_data += f"""
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{igst_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+<AMOUNT>-{IGST_amount}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+# rounding off -ve credit
+# rounding off +ve debit
+
+        if rounding_off_amount != 0:
+            if rounding_off_amount < 0:
+                positive_round_off = rounding_off_amount * -1
+                xml_data += f"""
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{rounding_off_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+<AMOUNT>{positive_round_off}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+            else:
+                xml_data += f"""
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{rounding_off_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+<AMOUNT>-{rounding_off_amount}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+    else:
+        xml_data += f"""
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{cgst_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+<AMOUNT>-{CGST_amount}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{sgst_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+<AMOUNT>-{SGST_amount}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+        if rounding_off_amount != 0:
+            if rounding_off_amount < 0:
+                positive_round_off = rounding_off_amount * -1
+                xml_data += f"""
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{rounding_off_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+<AMOUNT>{positive_round_off}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+            else:
+                xml_data += f"""
+<ALLLEDGERENTRIES.LIST>
+<LEDGERNAME>{rounding_off_ledger}</LEDGERNAME>
+<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+<AMOUNT>-{rounding_off_amount}</AMOUNT>
+</ALLLEDGERENTRIES.LIST>
+"""
+
+    xml_data += "</VOUCHER></TALLYMESSAGE>"
+
+xml_data += """
+</DATA>
+</BODY>
+</ENVELOPE>
+"""
+
+with open("Vch.xml", "w") as f:
+    f.write(xml_data)
+
+print("XML file created successfully")
+</script>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let py = null, url = null, log = [];
+
+function status(text, isError) {
+  $('status').textContent = text;
+  $('status').className = isError ? 'error' : '';
+}
+function ready() { $('go').disabled = !(py && $('file').files.length); }
+function reset() {
+  $('download').hidden = $('warn').hidden = $('details').hidden = true;
+  if (url) URL.revokeObjectURL(url);
+  url = null;
+}
+
+(async () => {
+  try {
+    const p = await loadPyodide();
+    await p.loadPackage('micropip');
+    await p.pyimport('micropip').install('openpyxl');
+    p.setStdout({ batched: line => log.push(line) });
+    py = p;
+    status('Ready.');
+    ready();
+  } catch (e) {
+    status('Could not load the converter. Check your internet connection and reload the page.\n' + e, true);
+  }
+})();
+
+$('file').addEventListener('change', () => { reset(); if (py) status('Ready.'); ready(); });
+
+$('go').addEventListener('click', async () => {
+  reset();
+  log = [];
+  $('go').disabled = $('file').disabled = true;
+  status('Converting…');
+  let globals = null;
+  try {
+    const bytes = new Uint8Array(await $('file').files[0].arrayBuffer());
+    py.FS.writeFile('purchase entries.xlsx', bytes);
+    if (py.FS.analyzePath('Vch.xml').exists) py.FS.unlink('Vch.xml');
+    globals = py.toPy({});
+    py.runPython($('converter').textContent, { globals });
+    const xml = py.FS.readFile('Vch.xml', { encoding: 'utf8' });
+
+    url = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }));
+    $('download').href = url;
+    $('download').hidden = false;
+    status('Done. ' + (xml.match(/<VOUCHER /g) || []).length + ' voucher(s) created.');
+
+    const problems = [];
+    if (xml.includes('<LEDGERNAME>None</LEDGERNAME>') || xml.includes('<LEDGERNAME></LEDGERNAME>'))
+      problems.push('A ledger name is missing. Check the GST rates, party names and ledger cells (column S).');
+    if (/<(REFERENCEDATE|DATE)>(None)?<\//.test(xml))
+      problems.push('A date is missing. Check the invoice date and entry date columns.');
+    if (new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagName('parsererror').length)
+      problems.push('The XML is not valid. A name or invoice number may contain & or <.');
+    if (problems.length) {
+      $('warn').textContent = 'Check before importing into Tally: ' + problems.join(' ');
+      $('warn').hidden = false;
+    }
+    $('log').textContent = log.join('\n');
+    $('details').hidden = false;
+  } catch (e) {
+    const lines = String(e.message || e).trim().split('\n');
+    status('Conversion failed: ' + lines[lines.length - 1], true);
+  } finally {
+    if (globals) globals.destroy();
+    $('file').disabled = false;
+    ready();
+  }
+});
+</script>
+</body>
+</html>
